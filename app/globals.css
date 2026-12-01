@@ -1,0 +1,7 @@
+:root{--cream:#fbf6ef;--paper:#fffdf9;--ink:#1d1b2f;--soft:#6b6680;--coral:#ff6b4a;--peach:#ffb38a;--teal:#1f8a8a;--mint:#c9efe4;--plum:#3b2a5c;--line:rgba(29,27,47,.08);--shadow:0 20px 50px -24px rgba(59,42,92,.35)}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--cream);color:var(--ink);font:16px/1.6 Inter,"Hind Siliguri",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.bn{font-family:"Hind Siliguri",Inter,sans-serif}
+h1,h2,h3,.serif{font-family:Fraunces,Georgia,serif;letter-spacing:-.02em}
+button{font:inherit;cursor:pointer}
+a{color:inherit}
