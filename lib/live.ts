@@ -3,7 +3,8 @@
 /**
  * A live video lesson with Gemini Live, straight from the browser.
  * The server only hands out a short-lived, single-use token, so the API key never reaches the learner.
- * Mic audio goes up as 16 kHz PCM, the teacher's voice comes back as 24 kHz PCM,
+ * Mic audio is captured at the device's own rate, resampled here to 16 kHz 16-bit PCM and streamed the whole time
+ * (also while the teacher talks, so the learner can interrupt). The teacher's voice comes back as 24 kHz PCM,
  * and the camera is sent as one small JPEG frame per second so the teacher can see what you show.
  */
 
@@ -41,7 +42,15 @@ export class LiveLesson {
   private screenTimer = 0;
   private ready = false;
   private closed = false;
-  muted = false;
+  private _muted = false;
+  private pending: number[] = [];
+  private resumeOnTap = () => { void this.micCtx?.resume().catch(() => {}); void this.outCtx?.resume().catch(() => {}); };
+
+  get muted() { return this._muted; }
+  set muted(m: boolean) {
+    if (m && !this._muted) { this.pending = []; this.send({ realtimeInput: { audioStreamEnd: true } }); }
+    this._muted = m;
+  }
 
   constructor(private h: Handlers) {}
 
@@ -53,6 +62,10 @@ export class LiveLesson {
 
     this.mic = mic;
     this.outCtx = new AudioContext({ sampleRate: 24000 });
+    // Audio contexts made after an await can start "suspended" (Safari / iPhone especially): nothing is heard and nothing is sent.
+    void this.outCtx.resume().catch(() => {});
+    document.addEventListener("pointerdown", this.resumeOnTap);
+    document.addEventListener("keydown", this.resumeOnTap);
 
     const ws = new WebSocket(`${WS_URL}?access_token=${encodeURIComponent(j.token)}`);
     this.ws = ws;
@@ -63,6 +76,18 @@ export class LiveLesson {
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } },
+          },
+          // Turn-taking: catch a soft voice quickly, but wait ~1.4 s of silence before deciding a slow speaker is done.
+          // When the learner starts talking, the teacher stops (barge-in).
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: false,
+              startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+              endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
+              prefixPaddingMs: 300,
+              silenceDurationMs: 1400,
+            },
+            activityHandling: "START_OF_ACTIVITY_INTERRUPTS",
           },
           systemInstruction: { parts: [{ text: j.system }] },
           outputAudioTranscription: {},
@@ -78,7 +103,7 @@ export class LiveLesson {
         this.ready = true;
         this.startMic();
         this.h.onState("listening");
-        this.sendText("The class is starting now. Greet me and begin today's lesson.");
+        this.sendText("The class is starting now. Greet me in one or two short sentences, tell me today's topic, ask me one simple first question, and then stop and wait for my answer.");
         return;
       }
       const sc = m.serverContent as {
@@ -110,21 +135,45 @@ export class LiveLesson {
 
   private startMic() {
     if (!this.mic) return;
-    const ctx = new AudioContext({ sampleRate: 16000 });
+    // Use the device's native rate: forcing 16 kHz here throws in Firefox and is ignored by some Safari builds,
+    // which left the teacher hearing nothing at all. We resample to 16 kHz ourselves below.
+    let ctx: AudioContext;
+    try { ctx = new AudioContext(); } catch { this.h.onState("error", "Microphone could not start."); return; }
     this.micCtx = ctx;
+    void ctx.resume().catch(() => {});
     const src = ctx.createMediaStreamSource(this.mic);
-    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
     this.proc = proc;
+    const ratio = ctx.sampleRate / 16000;
+    const CHUNK = 1600; // 100 ms of 16 kHz audio per message
+    let carry = 0; // fractional read position carried between callbacks
     proc.onaudioprocess = (e) => {
       const f = e.inputBuffer.getChannelData(0);
-      if (this.h.onLevel) { let m = 0; for (let i = 0; i < f.length; i += 16) m = Math.max(m, Math.abs(f[i])); this.h.onLevel(this.muted ? 0 : m); }
-      if (!this.ready || this.muted) return;
-      const pcm = new Int16Array(f.length);
-      for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 0x7fff;
-      this.send({ realtimeInput: { audio: { data: b64FromBytes(new Uint8Array(pcm.buffer)), mimeType: "audio/pcm;rate=16000" } } });
+      if (this.h.onLevel) { let m = 0; for (let i = 0; i < f.length; i += 16) m = Math.max(m, Math.abs(f[i])); this.h.onLevel(this._muted ? 0 : m); }
+      if (!this.ready || this._muted) return;
+      // Downsample by averaging each window of input samples into one 16 kHz sample.
+      let pos = carry;
+      while (pos + ratio <= f.length) {
+        const a = Math.floor(pos), b = Math.max(a + 1, Math.floor(pos + ratio));
+        let sum = 0; for (let i = a; i < b; i++) sum += f[i];
+        this.pending.push(sum / (b - a));
+        pos += ratio;
+      }
+      carry = pos - f.length;
+      while (this.pending.length >= CHUNK) this.sendPcm(this.pending.splice(0, CHUNK));
     };
     src.connect(proc);
-    proc.connect(ctx.destination);
+    // A ScriptProcessor only runs while connected to an output; route it through a silent gain so nothing is heard.
+    const sink = ctx.createGain();
+    sink.gain.value = 0;
+    proc.connect(sink);
+    sink.connect(ctx.destination);
+  }
+
+  private sendPcm(samples: number[]) {
+    const pcm = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i++) pcm[i] = Math.max(-1, Math.min(1, samples[i])) * 0x7fff;
+    this.send({ realtimeInput: { audio: { data: b64FromBytes(new Uint8Array(pcm.buffer)), mimeType: "audio/pcm;rate=16000" } } });
   }
 
   private play(b64: string) {
@@ -154,6 +203,7 @@ export class LiveLesson {
     this.sources.forEach((s) => { try { s.stop(); } catch { /* ignore */ } });
     this.sources = [];
     this.playAt = 0;
+    if (!this.closed) this.h.onState("listening");
   }
 
   /** Send the camera picture to the teacher, one small frame per second. */
@@ -177,6 +227,8 @@ export class LiveLesson {
 
   stop() {
     this.closed = true;
+    document.removeEventListener("pointerdown", this.resumeOnTap);
+    document.removeEventListener("keydown", this.resumeOnTap);
     this.stopScreen();
     this.stopPlayback();
     try { this.proc?.disconnect(); } catch { /* ignore */ }

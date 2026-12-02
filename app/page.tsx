@@ -192,6 +192,7 @@ function CallRoom({ learner, topicId, topicEn, topicBn, onDone }: { learner: Lea
   const [err, setErr] = useState("");
   const [caption, setCaption] = useState<{ who: "teacher" | "you"; text: string } | null>(null);
   const [muted, setMuted] = useState(false);
+  const [heard, setHeard] = useState("");
   const [camOff, setCamOff] = useState(false);
   const [lvl, setLvl] = useState(0);
   const [writing, setWriting] = useState(false);
@@ -211,6 +212,7 @@ function CallRoom({ learner, topicId, topicEn, topicBn, onDone }: { learner: Lea
         if (last && last.who === who) last.text += text; else log.current.push({ who, text });
         const cur = log.current[log.current.length - 1];
         setCaption({ who, text: cur.text.slice(-220) });
+        if (who === "you") setHeard(cur.text.trim().slice(-160));
       },
       onLevel: (v) => setLvl(v < 0 ? 0 : v),
     });
@@ -264,6 +266,7 @@ function CallRoom({ learner, topicId, topicEn, topicBn, onDone }: { learner: Lea
       <div className="cr-stage">
         <Teacher size={220} mood={mood} level={state === "speaking" ? 0.15 : 0} />
         <p className="cr-status">{status}</p>
+        {heard && <p className="cr-heard"><span>🎧 Teacher heard:</span> “{heard}”</p>}
         {err && <p className="cr-err bn">{err}</p>}
       </div>
       <div className={`cr-me ${camOff ? "off" : ""}`}>
@@ -371,6 +374,8 @@ const css = `
 .cr-vu{position:absolute;left:0;right:0;bottom:0;height:4px;background:linear-gradient(90deg,#7dffb0,#ffd27d);transform-origin:left;transition:transform .08s}
 .cr-cap{position:absolute;left:50%;bottom:118px;transform:translateX(-50%);width:min(640px,calc(100% - 40px));margin:0;padding:12px 16px;border-radius:16px;background:rgba(0,0,0,.45);backdrop-filter:blur(8px);font-size:15px;line-height:1.5;text-align:center}
 .cr-cap.you{color:#c9efe4}.cr-cap b{color:#ffcdb8}
+.cr-heard{margin:6px auto 0;max-width:min(520px,calc(100vw - 40px));padding:6px 12px;border-radius:12px;background:rgba(201,239,228,.14);color:#c9efe4;font-size:13px;line-height:1.4;text-align:center}
+.cr-heard span{opacity:.75;margin-right:4px}
 .cr-ctrl{display:flex;gap:16px;padding:18px 0 28px}
 .cr-ctrl button{display:flex;flex-direction:column;align-items:center;gap:4px;width:74px;height:74px;justify-content:center;border:0;border-radius:24px;background:rgba(255,255,255,.12);color:#fff;font-size:24px;transition:transform .2s,background .2s}
 .cr-ctrl button:hover{transform:translateY(-2px);background:rgba(255,255,255,.2)}
